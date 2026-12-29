@@ -688,6 +688,15 @@ impl Config {
         cidrs
     }
 
+    /// Populate runtime-resolved host CIDRs for `dip(local)` routing rules.
+    pub fn resolve_local_dip(&mut self) {
+        self.routing.resolved_local_cidrs = if self.routing.uses_local_dip() {
+            self.local_direct_cidrs()
+        } else {
+            Vec::new()
+        };
+    }
+
     pub(crate) fn normalize_nfqueue(
         &mut self,
         present: bool,

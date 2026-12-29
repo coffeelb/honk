@@ -246,4 +246,43 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn dip_local_confirms_dynamic_host_self_protection() {
+        let mut routing = RoutingConfig::default();
+        routing.default_outbound = "proxy".into();
+        routing.rules.push(rule(
+            RoutingCondition {
+                ip: vec!["local".into()],
+                not: RoutingNotCondition {
+                    port: vec!["53".into()],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            "direct",
+        ));
+
+        let v4: IpAddr = "192.168.1.1".parse().unwrap();
+        let v6_wan: IpAddr = "240e:333::1".parse().unwrap();
+        let v6_lan: IpAddr = "240e:3b1::1".parse().unwrap();
+        let remote: IpAddr = "2606:4700:4700::1111".parse().unwrap();
+
+        // Empty resolved_local_cidrs matches nothing.
+        let empty_router = Router::from_config(&routing).unwrap();
+        assert!(!empty_router.confirms_lan_self_protection(v4));
+        assert!(!empty_router.confirms_lan_self_protection(v6_lan));
+
+        // Populated resolved_local_cidrs covers dynamic IPv4 and public IPv6 host addresses.
+        routing.resolved_local_cidrs = vec![
+            "192.168.1.1/32".into(),
+            "240e:333::1/128".into(),
+            "240e:3b1::1/128".into(),
+        ];
+        let router = Router::from_config(&routing).unwrap();
+        assert!(router.confirms_lan_self_protection(v4));
+        assert!(router.confirms_lan_self_protection(v6_wan));
+        assert!(router.confirms_lan_self_protection(v6_lan));
+        assert!(!router.confirms_lan_self_protection(remote));
+    }
 }

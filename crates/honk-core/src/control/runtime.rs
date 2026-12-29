@@ -446,22 +446,57 @@ impl ControlPlane {
                 let current = &snapshot.config;
                 let resources = self.dns_controller.resources();
                 resources.pool.invalidate();
-                let new_config = if !crate::dns::ecs_probe::targets(&current.dns).is_empty() {
-                    let mut next = current.as_ref().clone();
-                    let prefixes =
-                        crate::dns::ecs_probe::resolve_client_subnet(&mut next.dns).await;
-                    (*prefixes != *resources.prefixes
-                        || next.dns.resolved_client_subnet != current.dns.resolved_client_subnet)
-                        .then_some((next, prefixes))
+                let ecs_enabled = !crate::dns::ecs_probe::targets(&current.dns).is_empty();
+                let next_local_cidrs = if current.routing.uses_local_dip() {
+                    let cfg = Arc::clone(current);
+                    Some(
+                        tokio::task::spawn_blocking(move || cfg.local_direct_cidrs())
+                            .await
+                            .expect("local-dip task"),
+                    )
                 } else {
                     None
+                };
+                let local_dip_changed = next_local_cidrs
+                    .as_ref()
+                    .is_some_and(|cidrs| *cidrs != current.routing.resolved_local_cidrs);
+                let (new_config, ecs_changed) = if ecs_enabled || local_dip_changed {
+                    let mut next = current.as_ref().clone();
+                    let (prefixes, ecs_changed) = if ecs_enabled {
+                        let prefixes =
+                            crate::dns::ecs_probe::resolve_client_subnet(&mut next.dns).await;
+                        let changed = *prefixes != *resources.prefixes
+                            || next.dns.resolved_client_subnet
+                                != current.dns.resolved_client_subnet;
+                        (prefixes, changed)
+                    } else {
+                        (Arc::clone(&resources.prefixes), false)
+                    };
+                    if let Some(cidrs) = next_local_cidrs {
+                        next.routing.resolved_local_cidrs = cidrs;
+                    }
+                    (
+                        (ecs_changed || local_dip_changed).then_some((next, prefixes)),
+                        ecs_changed,
+                    )
+                } else {
+                    (None, false)
                 };
                 let _reload = self.reload_lock.lock().await;
                 self.dns_controller.resources().pool.invalidate();
                 let applied = match new_config {
                     _ if !Arc::ptr_eq(&snapshot, &self.published.load()) => false,
                     Some(new_config) => {
-                        info!("refreshing DNS ECS after network change");
+                        match (ecs_changed, local_dip_changed) {
+                            (true, true) => info!(
+                                "refreshing DNS ECS and local routing addresses after network change"
+                            ),
+                            (true, false) => info!("refreshing DNS ECS after network change"),
+                            (false, true) => {
+                                info!("refreshing local routing addresses after network change")
+                            }
+                            (false, false) => {}
+                        }
                         match self
                             .apply_resolved_runtime_config_locked(
                                 &_reload,

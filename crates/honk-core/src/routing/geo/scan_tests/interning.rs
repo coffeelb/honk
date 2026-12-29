@@ -17,7 +17,7 @@ fn id(
     registry: &mut DomainRegistry,
 ) -> anyhow::Result<u32> {
     let mut result = Vec::new();
-    append_conditions(&mut result, false, condition, assets, registry, shared)?;
+    append_conditions(&mut result, false, condition, &[], assets, registry, shared)?;
     let [
         CompiledCondition {
             predicate: CompiledPredicate::Domain(id),

@@ -294,6 +294,9 @@ pub struct RoutingConfig {
     pub default_mark: Option<u32>,
     #[serde(skip)]
     complex_rule_sources: HashMap<String, String>,
+    /// Runtime-resolved host CIDRs for `dip(local)` rules; never serialized.
+    #[serde(skip)]
+    pub resolved_local_cidrs: Vec<String>,
 }
 
 fn default_outbound() -> String {
@@ -308,11 +311,23 @@ impl Default for RoutingConfig {
             default_must: false,
             default_mark: None,
             complex_rule_sources: HashMap::new(),
+            resolved_local_cidrs: Vec::new(),
         }
     }
 }
 
 impl RoutingConfig {
+    /// Returns true if any routing rule uses `dip(local)` or `!dip(local)`.
+    pub fn uses_local_dip(&self) -> bool {
+        self.rules.iter().any(|rule| {
+            rule.condition
+                .ip
+                .iter()
+                .chain(&rule.condition.not.ip)
+                .any(|value| value.eq_ignore_ascii_case("local"))
+        })
+    }
+
     pub(crate) fn record_complex_rule_source(&mut self, name: String, source: String) {
         self.complex_rule_sources.insert(name, source);
     }
@@ -376,5 +391,47 @@ mod tests {
     fn structured_complex_outbound_is_rejected() {
         let encoded = r#"{"type":"or","outbounds":["direct","proxy"]}"#;
         assert!(serde_json::from_str::<RoutingOutbound>(encoded).is_err());
+    }
+
+    #[test]
+    fn uses_local_dip_and_resolved_local_cidrs_is_runtime_only() {
+        let mut routing = RoutingConfig::default();
+        assert!(!routing.uses_local_dip());
+
+        routing.rules.push(RoutingRule {
+            name: "local-protect".into(),
+            condition: RoutingCondition {
+                ip: vec!["LOCAL".into()],
+                ..Default::default()
+            },
+            outbound: RoutingOutbound::Simple("direct".into()),
+            priority: 0,
+            must: true,
+            mark: None,
+        });
+        assert!(routing.uses_local_dip());
+
+        routing.resolved_local_cidrs = vec!["192.168.1.1/32".into(), "240e::1/128".into()];
+        let serialized = serde_json::to_value(&routing).unwrap();
+        assert!(serialized.get("resolved_local_cidrs").is_none());
+        let restored: RoutingConfig = serde_json::from_value(serialized).unwrap();
+        assert!(restored.resolved_local_cidrs.is_empty());
+
+        let mut negated = RoutingConfig::default();
+        negated.rules.push(RoutingRule {
+            name: "not-local".into(),
+            condition: RoutingCondition {
+                not: RoutingNotCondition {
+                    ip: vec!["local".into()],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            outbound: RoutingOutbound::Simple("proxy".into()),
+            priority: 0,
+            must: false,
+            mark: None,
+        });
+        assert!(negated.uses_local_dip());
     }
 }

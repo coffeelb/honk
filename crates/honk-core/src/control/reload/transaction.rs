@@ -261,6 +261,7 @@ impl ControlPlane {
             Some(DnsClientSubnet::Preset(net)) => Some(net),
             None => None,
         };
+        candidate.resolve_local_dip();
         Some((serial, prefixes))
     }
 

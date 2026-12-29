@@ -156,6 +156,7 @@ impl Router {
         let sources = GeoSourceSet::load(&GeoRequirements::for_traffic(rules));
         Self::build(
             rules,
+            &[],
             RouteAction {
                 outbound: plain_fallback.to_owned(),
                 must: false,
@@ -198,11 +199,19 @@ impl Router {
             mark: routing.default_mark,
             direct_mark_index: None,
         };
-        Self::build(&routing.rules, fallback, geo_sources, shared, profile)
+        Self::build(
+            &routing.rules,
+            &routing.resolved_local_cidrs,
+            fallback,
+            geo_sources,
+            shared,
+            profile,
+        )
     }
 
     fn build(
         rules: &[RoutingRule],
+        resolved_local_cidrs: &[String],
         mut fallback: RouteAction,
         geo_sources: &GeoSourceSet,
         shared: &mut SharedMatchers,
@@ -222,6 +231,7 @@ impl Router {
                     &mut conditions,
                     not,
                     &rule.condition,
+                    resolved_local_cidrs,
                     &assets,
                     &mut registry,
                     shared,
@@ -565,6 +575,7 @@ fn append_conditions(
     conditions: &mut Vec<CompiledCondition>,
     not: bool,
     condition: &honk_config::routing::RoutingCondition,
+    resolved_local_cidrs: &[String],
     assets: &GeoAssets,
     registry: &mut DomainRegistry,
     shared: &mut SharedMatchers,
@@ -627,10 +638,18 @@ fn append_conditions(
         });
     }
     if !ips.is_empty() || !geo_ips.is_empty() {
-        let mut nets: Vec<_> = ips
-            .iter()
-            .filter_map(|value| parse_ip_net_str(value))
-            .collect();
+        let mut nets = Vec::new();
+        for value in ips {
+            if value.eq_ignore_ascii_case("local") {
+                nets.extend(
+                    resolved_local_cidrs
+                        .iter()
+                        .filter_map(|cidr| parse_ip_net_str(cidr)),
+                );
+            } else if let Some(net) = parse_ip_net_str(value) {
+                nets.push(net);
+            }
+        }
         nets.extend(assets.geoip_nets(geo_ips));
         conditions.push(CompiledCondition {
             not,

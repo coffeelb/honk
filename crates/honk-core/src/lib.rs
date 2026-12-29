@@ -894,6 +894,7 @@ async fn build_policy_plane(
 ) -> anyhow::Result<(control::ControlPlane, Arc<dns::upstream_pool::UpstreamPool>)> {
     let dns_socket_budget = dns::transport::DnsSocketBudget::new(resource_budget.dns_sockets);
     let prefixes = dns::ecs_probe::resolve_client_subnet(&mut config.dns).await;
+    config.resolve_local_dip();
 
     let traffic_geo = routing::GeoRequirements::for_traffic(&config.routing.rules);
     let dns_geo = routing::GeoRequirements::for_dns(&config.dns);
